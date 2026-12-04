@@ -125,20 +125,27 @@ $$\sin\theta_{hkl} = \frac{\lambda}{2a}\sqrt{h^2 + k^2 + l^2}$$
 
 ---
 
-## 4. 既存スクリプトのコード監査結果と修正仕様（全8項目）
+## 4. 既存スクリプトのコード監査結果と修正仕様（2026-12 最新版で再検証）
 
-既存のフィッティングスクリプト群を新システムへ統合するにあたり、以下の8箇所のバグ・不整合を修正して実装します。
+原田さんの最新版 4 本（`fittning_1peaks_ver7.0_NH.py`、`fitting_multi peaks_csv_ver4.0.0.py`、`fitting_2peaks_csv...ver10.py`、`fitting_3peaks_afterLuders_csv_ver4.py`）と `separate tth_ver2.0.py` を実際に実行して確かめた結果。行番号は版ごとにずれるため、関数・条件で示す。旧版の 8 項目表にあった誤り（下の注）はここで訂正した。
 
-| No. | 対象ファイル | 発見されたバグ・問題点 | 新システムでの修正仕様 |
-| :--- | :--- | :--- | :--- |
-| **1** | `fittning_1peaks_ver7.0_NH.py`<br>(229〜235行目) | `while relative_residual >= residual_limit:` 内で `perform_fitting()` 直後に `prev_residual = relative_residual` を代入し、直後に `if relative_residual < prev_residual:` で比較しているため常に `False` となり、**乱数リトライ時の最良パラメータが一切保存されない**。 | `prev_residual = relative_residual` の代入を `if relative_residual < prev_residual:` ブロックの内部へ移動し、最小残差更新時のみパラメータを保持するよう修正。 |
-| **2** | `fitting_3peaks_afterLuders_csv_ver4.py`<br>(356〜371行目) | ① `scale == 0` 時に `if k==2` / `elif k==3` の後に `else` がなく、362行目の無条件 `set()` で強度比固定が上書き無効化される。<br>② `scale == 1` の `k==3` で `value=R*scaled_amplitude_guess[0]` と `R2` ではなく `R` が誤記されている。<br>③ `i == undeform_initial` のときに `fixed_ratio2` が未定義になる。 | ① 362行目を `else:` ブロック内に格納。<br>② 369行目の初期値を `R2 * scaled_amplitude_guess[0]` に修正。<br>③ ループ先頭で `fixed_ratio2 = 0` を明示的に初期化。 |
-| **3** | `fitting_multi peaks_csv_ver4.0.0.py`<br>(35, 405, 437行目) | `newly_forms_peak = [1]`（リスト型）に対し、`prev_params['amplitude'][newly_forms_peak] = 0` と記述しているため、Python標準リストへのリストインデックス参照となり **`TypeError` でクラッシュする**。 | `for pk_idx in newly_forms_peak: prev_params['amplitude'][pk_idx] = 0.0` のループ処理に修正。 |
-| **4** | `fitting_2peaks_csv...ver10.py` (480行目)<br>`fittning_1peaks...py` (531行目) | 結果配列の格納順とDataFrameの列名定義（`FWHM` と `wG`/`sigma`, `wL`/`gamma` の順番）がスクリプト間・ループ間で食い違っており、**Excel出力列と数値が入れ替わる**。 | 全モードで出力カラム順序を `[num, 2th_{peak}, I_{peak}, wG_{peak}, wL_{peak}, FWHM_{peak}]` に完全統一。 |
-| **5** | 全フィッティングスクリプト<br>(`target_str in fname` 等) | 部分文字列検索（`"18" in fname`）による別番号（`0180`等）への誤マッチ、および `removesuffix("bcg.csv")[-4:]` による4桁以外の連番での破綻リスク。 | 正規表現 `re.search(r'_(\d+)(?:bcg)?\.(?:csv|tth)$', fname)` によりファイル末尾の連番を厳密に整数抽出してソート・照合。 |
-| **6** | 全スクリプトの `plt.show()` | 1ファイル処理ごとにMatplotlibのウィンドウ生成・描画待機が発生し、数百ファイルの解析で大幅に速度低下＆メモリリークを起こす。 | バックエンド計算ループから `plt.show()` を完全分離し、WebSocket経由でフロントエンドのPlotlyへ数値配列のみをストリーム配信。 |
-| **7** | `separate tth_ver2.0.py`<br>(38行目) | `if len(os.listdir(current_dir_path)) < 50: continue` により、ファイル数が50未満のフォルダが処理されない。 | ファイル数制限を撤廃し、1ファイルからでも仕分け・解析が実行できるよう修正。 |
-| **8** | 全フィッティングスクリプト<br>(`np.trapz`) | NumPy 2.0以降で `np.trapz` が廃止（AttributeError）となったことへの非対応。 | `scipy.integrate.trapezoid`（または `np.trapezoid`）へ統一置換。 |
+| No. | 対象 | 問題 | 確認方法 | 新システムでの修正 |
+| :--- | :--- | :--- | :--- | :--- |
+| **1** | 4 本すべて | `VoigtModel` の `gamma` は既定で `expr='sigma'`・`vary=False`。`.set(value=…)` は `expr` を外すが `vary=False` は残る（lmfit 1.3.4）ため、**γ（wL）が初期値のまま固定され fit されない** | 合成ピーク（真値 σ=0.05, γ=0.20）で原田方式は σ=0.010, γ=0.300（初期値）、修正版は真値に一致 | 全エンジンで `gamma.set(value=…, vary=True, min=…)` を明示 |
+| **2** | 1Peak ver7.0 | 乱数リトライのループで `prev_residual = relative_residual` を比較 `if relative_residual < prev_residual:` の**前**に代入しているため条件が常に偽になり、最良の試行が保存されない（最後の試行が採用される） | コード実行で確認 | 代入を比較ブロックの中へ移し、残差が下がったときだけ保存 |
+| **3** | MultiPeaks ver4.0.0 | `newly_forms_peak = [1]`（リスト）を添字に `prev_params['amplitude'][newly_forms_peak] = 0` としているため `TypeError`。既定 `DIMT_onset_num = 0` では通らない枝で、変態開始番号を入れたときだけ落ちる | `DIMT_onset_num > 0` で再現 | `for k in newly_forms_peak: prev_params['amplitude'][k] = 0.0` |
+| **4** | 3PeaksLuders ver4 | 後退側 `scale == 0` の枝で `if k==2` / `elif k==3` の後に `else:` がなく、続く無条件の `.set()` が強度比の固定を上書きする。書き忘れと判断（意図の最終確認は原田さんへ） | コード読解＋実行 | その `.set()` を `else:` の中へ |
+| **5** | 2PeaksRatio ver10 ほか | 出力 DataFrame の列名がずれている（ver10: `FCC` 列に wG、`sigma` 列に wL、`gamma` 列に FWHM。3PeaksLuders: `sigma/gamma` 列の中身は wG/wL） | 出力列と計算値の照合 | 全モードで `[num, 2th_{peak}, I_{peak}, wG_{peak}, wL_{peak}, FWHM_{peak}]` に統一 |
+| **6** | 全スクリプト | `target_str in fname` の部分一致で別番号（`18` → `0180` 等）に誤マッチしうる。`removesuffix(...)[-4:]` は 4 桁以外の連番で破綻 | — | 正規表現 `_(\d+)(?:bcg)?\.(?:csv\|tth)$` で末尾連番を整数抽出 |
+| **7** | 全スクリプト | 1 フレームごとの `plt.show()` で数百フレームの解析が遅くなりメモリも増える | — | 計算ループから描画を分離し、数値配列のみ WebSocket で配信 |
+| **8** | separate tth ver2.0 | `len(os.listdir(...)) < 50` のフォルダを黙ってスキップ | — | 制限を撤廃 |
+| **9** | 全スクリプト | `np.trapz` は NumPy 2 で削除 | — | `scipy.integrate.trapezoid` |
+
+注（旧 8 項目表からの訂正）:
+- 旧 #2-③「`i == undeform_initial` のとき `fixed_ratio2` が未定義」は ver4 では起きない（削除）。
+- 旧 #2-②「`k==3` で `R2` でなく `R` と誤記」は誤記だが、ver4 では `fixed_ratio2` が常に 0 なので現状の結果には効かない潜在バグ（アプリでは `R2` に修正済み）。
+- 旧 #4 の列の入れ替わりは ver10 と Lüders の列名の問題で、1Peak の出力は正しい。
+- γ 固定（上の No.1）が旧表から抜けていた。計算結果に最も効くのはこれ。
 
 ### 4.1 原田スクリプト準拠への是正（2026-11 監査）
 
@@ -171,6 +178,7 @@ $$\sin\theta_{hkl} = \frac{\lambda}{2a}\sqrt{h^2 + k^2 + l^2}$$
 | Step 4 再フィット | 既定は「エンジン準拠」: Step 3 と同じエンジン・拘束・残差定義で、解析方向の直前フレーム（逆向き区間は num+1、前向き区間は num−1）を初期値に 1 フレームだけ再計算。2PeaksRatio は best_R を固定。再計算後も残差基準を超えるものは要確認のまま残す。従来の自由 Origin Voigt は任意 |
 | 定数背景 y0（任意・原田法外） | 窓内に y0 を加えて fit（前フレームの y0 を引継ぎ、上限は窓端の強度）。背景除去後に残留背景がある場合、y0 なしでは幅の広い α' が残留背景を吸収して面積を過大評価する（模擬データで bcc211 +22% → −2%、f 誤差 +0.037 → +0.004）。弱いピーク（bcc321）では y0 と裾が分離できず過小評価に転じるため既定は無効 |
 | 解析範囲 | Step 5 で num の上限を指定可能。全フィット強度の持続的な急落（直前 15 フレーム中央値の 50% 未満が 6 フレーム継続）を破断として検出し、除外を提案 |
+| 相分率の反射の重み | Step 5 は選んだ反射の I/R を相ごとに等重みで平均する（原田さん・Teatime と同じ、ほぼランダム方位が前提）。一軸引張その場測定では γ の I/R が反射間で数百倍ずれるほど繊維集合組織が強く、反射の選び方で f が大きく変わる。方位空間の求積重み（γ111/200/220/311 = 0.169/0.091/0.264/0.476、α'110/211 = 0.270/0.730）で平均する方式と反射除外幅は、研究リポジトリの `scripts/spring8_texture_weighted_fraction.py` で計算する（`（試料名）output.xlsx` をそのまま渡せば、ピーク別シートの `I_*` 列を num で結合して計算する） |
 
 ---
 
